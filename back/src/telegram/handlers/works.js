@@ -8,8 +8,7 @@ const { escapeTelegramMarkdown } = require('../../utils/telegram');
 
 // Показать все работы
 async function showAllWorks(bot, chatId) {
-  const data = db.readDb();
-  const works = data.works || [];
+  const works = db.getAllWorks();
   
   if (!works.length) return bot.sendMessage(chatId, 'Работ пока нет.', worksMenuKeyboard);
   
@@ -37,8 +36,7 @@ async function startAddWork(bot, chatId) {
 
 // Начать удаление работы
 async function startDeleteWork(bot, chatId) {
-  const data = db.readDb();
-  const works = data.works || [];
+  const works = db.getAllWorks();
   
   if (!works.length) return bot.sendMessage(chatId, '🖼️ Работ нет для удаления', mainKeyboard);
   
@@ -83,18 +81,16 @@ async function handleAddWork(bot, msg, state) {
     case 2:
       state.work.title = text === '-' ? '' : sanitizeText(text, 140);
       
-      const data = db.readDb();
-      if (!data.works) data.works = [];
-      const maxId = data.works.reduce((m, w) => Math.max(m, w.id || 0), 0);
-      
-      state.work.id = maxId + 1;
-      state.work.created_at = new Date().toISOString();
-      
-      data.works.push(state.work);
-      db.writeDb(data);
+      let work;
+      try {
+        work = db.createWork(state.work);
+      } catch (error) {
+        console.error('Telegram createWork failed:', error.code || error.name);
+        return bot.sendMessage(chatId, '❌ Не удалось сохранить работу. Попробуйте ещё раз.');
+      }
       
       clearUserState(chatId);
-      bot.sendMessage(chatId, `✅ *Работа создана #${state.work.id}*`, { parse_mode: 'Markdown', ...mainKeyboard });
+      bot.sendMessage(chatId, `✅ *Работа создана #${work.id}*`, { parse_mode: 'Markdown', ...mainKeyboard });
       break;
   }
 }
@@ -104,14 +100,12 @@ async function handleDeleteWork(bot, msg, state) {
   const chatId = msg.chat.id;
   const id = parseInt(msg.text);
   
-  const data = db.readDb();
-  const works = data.works || [];
-  const work = works.find(w => w.id === id);
-  
-  if (!work) { bot.sendMessage(chatId, '❌ Работа не найдена'); return; }
-  
-  data.works = data.works.filter(w => w.id !== id);
-  db.writeDb(data);
+  try {
+    if (!db.deleteWork(id)) return bot.sendMessage(chatId, '❌ Работа не найдена');
+  } catch (error) {
+    console.error('Telegram deleteWork failed:', error.code || error.name);
+    return bot.sendMessage(chatId, '❌ Не удалось удалить работу. Попробуйте ещё раз.');
+  }
   
   clearUserState(chatId);
   bot.sendMessage(chatId, `✅ Работа #${id} удалена!`, mainKeyboard);
