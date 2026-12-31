@@ -7,8 +7,7 @@ const { escapeTelegramMarkdown } = require('../../utils/telegram');
 
 // Показать все отзывы
 async function showAllReviews(bot, chatId) {
-  const data = db.readDb();
-  const reviews = data.reviews || [];
+  const reviews = db.getAllReviews();
   
   if (!reviews.length) return bot.sendMessage(chatId, 'Отзывов пока нет.', reviewsMenuKeyboard);
   
@@ -37,8 +36,7 @@ async function startAddReview(bot, chatId) {
 
 // Начать удаление отзыва
 async function startDeleteReview(bot, chatId) {
-  const data = db.readDb();
-  const reviews = data.reviews || [];
+  const reviews = db.getAllReviews();
   
   if (!reviews.length) return bot.sendMessage(chatId, '📝 Отзывов нет для удаления', mainKeyboard);
   
@@ -87,7 +85,7 @@ async function handleAddReview(bot, msg, state) {
       break;
     case 3:
       const rating = parseInt(text);
-      if (rating < 1 || rating > 5) { bot.sendMessage(chatId, '❌ Введите число от 1 до 5!'); return; }
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) { bot.sendMessage(chatId, '❌ Введите число от 1 до 5!'); return; }
       state.review.rating = rating; state.step = 4;
       bot.sendMessage(chatId, '4/4: Текст отзыва:', cancelKeyboard);
       break;
@@ -99,18 +97,16 @@ async function handleAddReview(bot, msg, state) {
       }
       state.review.photos = [];
       
-      const data = db.readDb();
-      if (!data.reviews) data.reviews = [];
-      const maxId = data.reviews.reduce((m, r) => Math.max(m, r.id || 0), 0);
-      
-      state.review.id = maxId + 1;
-      state.review.created_at = new Date().toISOString();
-      
-      data.reviews.push(state.review);
-      db.writeDb(data);
+      let review;
+      try {
+        review = db.createReview(state.review);
+      } catch (error) {
+        console.error('Telegram createReview failed:', error.code || error.name);
+        return bot.sendMessage(chatId, '❌ Не удалось сохранить отзыв. Попробуйте ещё раз.');
+      }
       
       clearUserState(chatId);
-      bot.sendMessage(chatId, `✅ *Отзыв создан #${state.review.id}*\n${escapeTelegramMarkdown(state.review.name)}\n⭐${state.review.rating}`, { parse_mode: 'Markdown', ...mainKeyboard });
+      bot.sendMessage(chatId, `✅ *Отзыв создан #${review.id}*\n${escapeTelegramMarkdown(state.review.name)}\n⭐${state.review.rating}`, { parse_mode: 'Markdown', ...mainKeyboard });
       break;
   }
 }
@@ -120,14 +116,12 @@ async function handleDeleteReview(bot, msg, state) {
   const chatId = msg.chat.id;
   const id = parseInt(msg.text);
   
-  const data = db.readDb();
-  const reviews = data.reviews || [];
-  const review = reviews.find(r => r.id === id);
-  
-  if (!review) { bot.sendMessage(chatId, '❌ Отзыв не найден'); return; }
-  
-  data.reviews = data.reviews.filter(r => r.id !== id);
-  db.writeDb(data);
+  try {
+    if (!db.deleteReview(id)) return bot.sendMessage(chatId, '❌ Отзыв не найден');
+  } catch (error) {
+    console.error('Telegram deleteReview failed:', error.code || error.name);
+    return bot.sendMessage(chatId, '❌ Не удалось удалить отзыв. Попробуйте ещё раз.');
+  }
   
   clearUserState(chatId);
   bot.sendMessage(chatId, `✅ Отзыв #${id} удалён!`, mainKeyboard);
