@@ -35,6 +35,22 @@ const L = require('./labels');
 let app = null;
 let bot = null;
 
+// Protect the shared admin password against guessing, including across chats.
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_CHAT_LIMIT = 5;
+const AUTH_GLOBAL_LIMIT = 30;
+let authWindowEnd = 0;
+let globalFailures = 0;
+const chatFailures = new Map();
+function refreshAuthWindow() {
+  const now = Date.now();
+  if (now >= authWindowEnd) {
+    authWindowEnd = now + AUTH_WINDOW_MS;
+    globalFailures = 0;
+    chatFailures.clear();
+  }
+}
+
 function normalizeSendOptions(options = {}) {
   if (!options || typeof options !== 'object') {
     return {};
@@ -64,6 +80,10 @@ function setupHandlers(telegrafApp, botApi) {
   telegrafApp.on('callback_query', async (ctx) => {
     const chatId = ctx.chat.id;
     const data = ctx.callbackQuery.data;
+
+    if (ctx.chat.type !== 'private' || !isAuthorized(chatId)) {
+      return ctx.answerCbQuery('Сначала авторизуйтесь в личном чате с ботом.');
+    }
 
     if (!data) return ctx.answerCbQuery();
 
@@ -109,6 +129,9 @@ function setupHandlers(telegrafApp, botApi) {
     const chatId = msg.chat.id;
     const text = typeof msg.text === 'string' ? msg.text : '';
 
+    // Административный доступ выдаётся только личным чатам.
+    if (msg.chat.type !== 'private') return;
+
     if (Array.isArray(msg.photo) && msg.photo.length) {
       if (!isAuthorized(chatId)) {
         return;
@@ -132,17 +155,34 @@ function setupHandlers(telegrafApp, botApi) {
     }
 
     if (!isAuthorized(chatId)) {
-      if (text && !text.startsWith('/') && text === config.telegramBotPassword) {
+      if (text && !text.startsWith('/')) {
+        refreshAuthWindow();
+        if (globalFailures >= AUTH_GLOBAL_LIMIT || (chatFailures.get(chatId) || 0) >= AUTH_CHAT_LIMIT) {
+          await botApi.sendMessage(chatId, 'Слишком много попыток. Попробуйте позже.');
+          return;
+        }
+        if (text !== config.telegramBotPassword) {
+          globalFailures += 1;
+          chatFailures.set(chatId, (chatFailures.get(chatId) || 0) + 1);
+          await botApi.sendMessage(chatId, 'Неверный пароль. Попробуйте ещё раз:', { reply_markup: { remove_keyboard: true } });
+          return;
+        }
+        chatFailures.delete(chatId);
         saveChat(chatId);
+        // Не оставляем пароль в истории личного чата, если Telegram разрешает удаление.
+        try { await ctx.deleteMessage(); } catch { /* Авторизация уже сохранена. */ }
         await botApi.sendMessage(chatId, 'Авторизация успешна.', mainKeyboard);
         return;
       }
 
-      if (text && !text.startsWith('/')) {
-        await botApi.sendMessage(chatId, 'Введите пароль или /start');
-        return;
+      if (text) {
+        await botApi.sendMessage(chatId, 'Введите пароль:', { reply_markup: { remove_keyboard: true } });
       }
+      return;
+    }
 
+    if (/^\/start(?:@\w+)?(?:\s|$)/.test(text)) {
+      clearUserState(chatId);
       return next();
     }
 
