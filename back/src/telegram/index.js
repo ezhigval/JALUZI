@@ -35,6 +35,22 @@ const L = require('./labels');
 let app = null;
 let bot = null;
 
+// Protect the shared admin password against guessing, including across chats.
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_CHAT_LIMIT = 5;
+const AUTH_GLOBAL_LIMIT = 30;
+let authWindowEnd = 0;
+let globalFailures = 0;
+const chatFailures = new Map();
+function refreshAuthWindow() {
+  const now = Date.now();
+  if (now >= authWindowEnd) {
+    authWindowEnd = now + AUTH_WINDOW_MS;
+    globalFailures = 0;
+    chatFailures.clear();
+  }
+}
+
 function normalizeSendOptions(options = {}) {
   if (!options || typeof options !== 'object') {
     return {};
@@ -139,7 +155,19 @@ function setupHandlers(telegrafApp, botApi) {
     }
 
     if (!isAuthorized(chatId)) {
-      if (text && !text.startsWith('/') && text === config.telegramBotPassword) {
+      if (text && !text.startsWith('/')) {
+        refreshAuthWindow();
+        if (globalFailures >= AUTH_GLOBAL_LIMIT || (chatFailures.get(chatId) || 0) >= AUTH_CHAT_LIMIT) {
+          await botApi.sendMessage(chatId, 'Слишком много попыток. Попробуйте позже.');
+          return;
+        }
+        if (text !== config.telegramBotPassword) {
+          globalFailures += 1;
+          chatFailures.set(chatId, (chatFailures.get(chatId) || 0) + 1);
+          await botApi.sendMessage(chatId, 'Неверный пароль. Попробуйте ещё раз:', { reply_markup: { remove_keyboard: true } });
+          return;
+        }
+        chatFailures.delete(chatId);
         saveChat(chatId);
         // Не оставляем пароль в истории личного чата, если Telegram разрешает удаление.
         try { await ctx.deleteMessage(); } catch { /* Авторизация уже сохранена. */ }
